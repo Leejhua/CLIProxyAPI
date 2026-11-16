@@ -482,7 +482,7 @@ func run() (exitStatus int) {
 			environmentConfig, errEnvironmentConfig = readEnvironmentConfig(environmentConfigPath, os.Getenv("CLI_PROXY_PORT"))
 			if errEnvironmentConfig != nil {
 				log.Errorf("failed to load environment configuration: %v", errEnvironmentConfig)
-				return
+				return 1
 			}
 			examplePath = environmentConfigPath
 		}
@@ -499,7 +499,7 @@ func run() (exitStatus int) {
 			cancelPersist()
 			if errPersist != nil {
 				log.Errorf("failed to sync environment configuration to postgres: %v", errPersist)
-				return
+				return 1
 			}
 		}
 		configFilePath = pgStoreInst.ConfigPath()
