@@ -27,7 +27,7 @@ func TestReadEnvironmentConfig(t *testing.T) {
 		{name: "whitespace override", config: "port: 8317\n", expectedPort: " 8318 ", wantPort: 8318},
 		{name: "aliased server", config: "defaults: &defaults\n  port: 8317\n  host: 0.0.0.0\nserver: *defaults\n", expectedPort: "8318", wantPort: 8318},
 		{name: "invalid yaml", config: "port: [\n", expectedPort: "8318", wantError: "validate environment configuration"},
-		{name: "comments only", config: "# no configuration\n", expectedPort: "8318", wantError: "must be a YAML mapping"},
+		{name: "comments only", config: "# no configuration\n", expectedPort: "8318", wantError: "config payload is empty"},
 		{name: "missing port and override", config: "api-keys: [client-key]\n", wantError: "must set a server port"},
 		{name: "invalid override", config: "port: 8317\n", expectedPort: "abc", wantError: "invalid CLI_PROXY_PORT"},
 		{name: "zero override", config: "port: 8317\n", expectedPort: "0", wantError: "invalid CLI_PROXY_PORT"},
