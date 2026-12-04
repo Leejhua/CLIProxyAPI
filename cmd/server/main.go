@@ -478,12 +478,20 @@ func run() (exitStatus int) {
 		}
 		examplePath := filepath.Join(wd, "config.example.yaml")
 		var environmentConfig []byte
+		var environmentPort int
 		if environmentConfigPath := strings.TrimSpace(os.Getenv("CLI_PROXY_ENV_CONFIG_PATH")); environmentConfigPath != "" {
 			var errEnvironmentConfig error
 			environmentConfig, errEnvironmentConfig = readEnvironmentConfig(environmentConfigPath, os.Getenv("CLI_PROXY_PORT"))
 			if errEnvironmentConfig != nil {
 				log.Errorf("failed to load environment configuration: %v", errEnvironmentConfig)
 				return 1
+			}
+			// Environment YAML only seeds an empty database, including the deployment port.
+			if errSeed := writeEnvironmentConfigSeed(environmentConfigPath, environmentConfig); errSeed != nil {
+				log.Warnf("failed to write environment configuration seed: %v", errSeed)
+			}
+			if port, hasPort, errPort := parseEnvironmentPort(os.Getenv("CLI_PROXY_PORT")); errPort == nil && hasPort {
+				environmentPort = port
 			}
 			examplePath = environmentConfigPath
 		}
@@ -493,17 +501,20 @@ func run() (exitStatus int) {
 			log.Errorf("failed to bootstrap postgres-backed config: %v", err)
 			return 1
 		}
-		cfg.AuthDir = pgStoreInst.AuthDir()
-		log.Infof("postgres-backed token store enabled, workspace path: %s", pgStoreInst.WorkDir())
+		// The stored configuration wins; the environment only overrides the listening port in memory.
+		if environmentPort > 0 {
+			cfg.Port = environmentPort
+		}
 		if len(environmentConfig) > 0 {
-			ctxPersist, cancelPersist := context.WithTimeout(context.Background(), 30*time.Second)
-			errPersist := persistEnvironmentConfig(ctxPersist, pgStoreInst, environmentConfig)
-			cancelPersist()
-			if errPersist != nil {
-				log.Errorf("failed to sync environment configuration to postgres: %v", errPersist)
-				return 1
+			storedConfig, errStored := os.ReadFile(pgStoreInst.ConfigPath())
+			if errStored != nil {
+				log.Warnf("failed to read stored configuration for comparison: %v", errStored)
+			} else if storedConfigDiffersFromSeed(environmentConfig, storedConfig) {
+				log.Warnf("stored configuration wins; environment configuration ignored (env %d bytes, stored %d bytes)", len(environmentConfig), len(storedConfig))
 			}
 		}
+		cfg.AuthDir = pgStoreInst.AuthDir()
+		log.Infof("postgres-backed token store enabled, workspace path: %s", pgStoreInst.WorkDir())
 	} else if useObjectStore {
 		if objectStoreLocalPath == "" {
 			if writableBase != "" {

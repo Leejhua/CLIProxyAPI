@@ -6,10 +6,147 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"gopkg.in/yaml.v3"
 )
+
+func TestParseEnvironmentPort(t *testing.T) {
+	tests := []struct {
+		name      string
+		value     string
+		wantPort  int
+		wantValid bool
+		wantError string
+	}{
+		{name: "unset"},
+		{name: "blank", value: "   "},
+		{name: "valid", value: "8318", wantPort: 8318, wantValid: true},
+		{name: "trimmed", value: " 8318 ", wantPort: 8318, wantValid: true},
+		{name: "lower bound", value: "1", wantPort: 1, wantValid: true},
+		{name: "upper bound", value: "65535", wantPort: 65535, wantValid: true},
+		{name: "not a number", value: "abc", wantError: "invalid CLI_PROXY_PORT"},
+		{name: "zero", value: "0", wantError: "invalid CLI_PROXY_PORT"},
+		{name: "negative", value: "-1", wantError: "invalid CLI_PROXY_PORT"},
+		{name: "out of range", value: "65536", wantError: "invalid CLI_PROXY_PORT"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			port, valid, err := parseEnvironmentPort(tt.value)
+			if tt.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantError) {
+					t.Fatalf("parseEnvironmentPort(%q) error = %v, want %q", tt.value, err, tt.wantError)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if port != tt.wantPort || valid != tt.wantValid {
+				t.Fatalf("parseEnvironmentPort(%q) = (%d, %v), want (%d, %v)", tt.value, port, valid, tt.wantPort, tt.wantValid)
+			}
+		})
+	}
+}
+
+func TestWriteEnvironmentConfigSeed(t *testing.T) {
+	t.Run("creates missing file", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		data := []byte("port: 8318\n")
+		if err := writeEnvironmentConfigSeed(path, data); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != string(data) {
+			t.Fatalf("seed file = %q, %v", got, err)
+		}
+	})
+
+	t.Run("rewrites differing content", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := os.WriteFile(path, []byte("port: 8317\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		data := []byte("port: 8318\n")
+		if err := writeEnvironmentConfigSeed(path, data); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := os.ReadFile(path); err != nil || string(got) != string(data) {
+			t.Fatalf("seed file = %q, %v", got, err)
+		}
+	})
+
+	t.Run("keeps identical content", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		data := []byte("port: 8318\n")
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		old := mustStatModTime(t, path)
+		if err := writeEnvironmentConfigSeed(path, data); err != nil {
+			t.Fatal(err)
+		}
+		if got := mustStatModTime(t, path); !got.Equal(old) {
+			t.Fatal("identical seed was rewritten")
+		}
+	})
+
+	t.Run("skips empty data", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		if err := writeEnvironmentConfigSeed(path, nil); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("empty seed created a file: %v", err)
+		}
+	})
+
+	t.Run("reports write failure", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "missing", "config.yaml")
+		if err := writeEnvironmentConfigSeed(path, []byte("port: 8318\n")); err == nil {
+			t.Fatal("expected an error for an unwritable path")
+		}
+	})
+}
+
+func mustStatModTime(t *testing.T, path string) time.Time {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.ModTime()
+}
+
+func TestStoredConfigDiffersFromSeed(t *testing.T) {
+	seed := []byte("config-version: 8\nserver:\n  port: 8318\n")
+	prepared, err := config.PrepareConfigBytesForUploadWithOptional(seed, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !config.IsPreparedConfigFromSeed(seed, prepared) {
+		t.Fatal("prepared seed must be recognized to suppress false warnings")
+	}
+
+	tests := []struct {
+		name   string
+		seed   []byte
+		stored []byte
+		want   bool
+	}{
+		{name: "identical bytes", seed: seed, stored: seed},
+		{name: "empty stored", seed: seed},
+		{name: "automatic startup rewrite", seed: seed, stored: prepared},
+		{name: "meaningful difference", seed: seed, stored: []byte("config-version: 8\nserver:\n  port: 8318\naccess:\n  api-keys: [managed]\n"), want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := storedConfigDiffersFromSeed(tt.seed, tt.stored); got != tt.want {
+				t.Fatalf("storedConfigDiffersFromSeed() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
 
 func TestReadEnvironmentConfig(t *testing.T) {
 	tests := []struct {

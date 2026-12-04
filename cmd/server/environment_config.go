@@ -2,14 +2,12 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
-	"github.com/router-for-me/CLIProxyAPI/v8/internal/store"
 	"gopkg.in/yaml.v3"
 )
 
@@ -23,11 +21,11 @@ func readEnvironmentConfig(path, expectedPortValue string) ([]byte, error) {
 		return nil, fmt.Errorf("validate environment configuration: %w", err)
 	}
 	if value := strings.TrimSpace(expectedPortValue); value != "" {
-		expectedPort, errParse := strconv.Atoi(value)
-		if errParse != nil || expectedPort <= 0 || expectedPort > 65535 {
-			return nil, fmt.Errorf("invalid CLI_PROXY_PORT %q", value)
+		expectedPort, hasPort, errParse := parseEnvironmentPort(expectedPortValue)
+		if errParse != nil {
+			return nil, errParse
 		}
-		if cfg.Port != expectedPort {
+		if hasPort && cfg.Port != expectedPort {
 			// Override the effective v8 port without round-tripping Config, which
 			// would discard unrecognized fields and rewrite credential values.
 			var doc yaml.Node
@@ -66,6 +64,19 @@ func readEnvironmentConfig(path, expectedPortValue string) ([]byte, error) {
 	return data, nil
 }
 
+// parseEnvironmentPort validates CLI_PROXY_PORT, which may be unset.
+func parseEnvironmentPort(value string) (int, bool, error) {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return 0, false, nil
+	}
+	port, errParse := strconv.Atoi(trimmed)
+	if errParse != nil || port <= 0 || port > 65535 {
+		return 0, false, fmt.Errorf("invalid CLI_PROXY_PORT %q", trimmed)
+	}
+	return port, true, nil
+}
+
 func environmentMappingValue(node *yaml.Node, key string) *yaml.Node {
 	for i := 0; i < len(node.Content); i += 2 {
 		if node.Content[i].Value == key {
@@ -80,20 +91,29 @@ func environmentMappingValue(node *yaml.Node, key string) *yaml.Node {
 	return value
 }
 
-func persistEnvironmentConfig(ctx context.Context, pgStore *store.PostgresStore, data []byte) error {
-	path := pgStore.ConfigPath()
-	current, err := os.ReadFile(path)
-	if err != nil {
-		return fmt.Errorf("read postgres configuration mirror: %w", err)
-	}
-	if bytes.Equal(current, data) {
+// writeEnvironmentConfigSeed saves the effective environment bytes so that a
+// fresh database is seeded with the deployment port. A database that already
+// holds configuration ignores this file, so it never overwrites stored values.
+func writeEnvironmentConfigSeed(path string, data []byte) error {
+	if len(data) == 0 {
 		return nil
 	}
-	if err = os.WriteFile(path, data, 0o600); err != nil {
-		return fmt.Errorf("write postgres configuration mirror: %w", err)
+	current, errRead := os.ReadFile(path)
+	if errRead == nil && bytes.Equal(current, data) {
+		return nil
 	}
-	if err = pgStore.PersistConfig(ctx); err != nil {
-		return fmt.Errorf("persist environment configuration to postgres: %w", err)
+	if errWrite := os.WriteFile(path, data, 0o600); errWrite != nil {
+		return fmt.Errorf("write environment configuration seed: %w", errWrite)
 	}
 	return nil
+}
+
+// storedConfigDiffersFromSeed reports whether the stored configuration wins over
+// the environment seed without being one of the automatic startup rewrites
+// (generated server-id and hashed management secret).
+func storedConfigDiffersFromSeed(seed, stored []byte) bool {
+	if len(stored) == 0 || bytes.Equal(seed, stored) {
+		return false
+	}
+	return !config.IsPreparedConfigFromSeed(seed, stored)
 }
